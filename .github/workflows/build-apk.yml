@@ -37,21 +37,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Diagnose environment
-        run: |
-          { java -version; echo "--- SDK:"; ls "$ANDROID_HOME" || true; echo "--- platforms:";
-            ls "$ANDROID_HOME/platforms" 2>/dev/null || true; echo "--- build-tools:";
-            ls "$ANDROID_HOME/build-tools" 2>/dev/null || true; } > ci-env.log 2>&1
-          cat ci-env.log
-
       - name: Install SDK packages
         continue-on-error: true
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$ANDROID_HOME/tools/bin/sdkmanager"
-          echo "sdkmanager=$SDKMANAGER" >> ci-env.log
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" >> ci-env.log 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
 
       - name: Create debug keystore
         run: |
@@ -73,11 +65,11 @@ jobs:
           echo "--- exit=$rc ---"
           exit $rc
 
-      - name: Report log snippet
+      - name: Report log tail
         if: always()
         run: |
-          msg=$(tail -n 30 gradle-build.log 2>/dev/null | tr '\n' '~' | cut -c1-60000)
-          echo "::error title=GRADLE_TAIL::${msg}"
+          msg=$(tail -n 25 gradle-build.log 2>/dev/null | tr '\n' '~' | cut -c1-60000)
+          echo "::notice title=GRADLE_TAIL::${msg}"
 
       - name: Publish APKs as release
         if: steps.build.outputs.gradle_exit == '0'
@@ -87,7 +79,6 @@ jobs:
           set -e
           mkdir -p ci-out
           find app/build/outputs -name "*.apk" -exec cp {} ci-out/ \;
-          cp -f gradle-build.log ci-out/ || true
           ls -la ci-out
           TAG="apk-${GITHUB_RUN_NUMBER}"
           {
