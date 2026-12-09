@@ -25,7 +25,6 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -40,19 +39,19 @@ jobs:
 
       - name: Diagnose environment
         run: |
-          { java -version; echo "---"; ls "$ANDROID_HOME" || true; echo "---";
-            ls "$ANDROID_HOME/platforms" 2>/dev/null || true; echo "---";
-            ls "$ANDROID_HOME/build-tools" 2>/dev/null || true; } 2>&1 | tee ci-env.log
+          { java -version; echo "--- SDK:"; ls "$ANDROID_HOME" || true; echo "--- platforms:";
+            ls "$ANDROID_HOME/platforms" 2>/dev/null || true; echo "--- build-tools:";
+            ls "$ANDROID_HOME/build-tools" 2>/dev/null || true; } > ci-env.log 2>&1
+          cat ci-env.log
 
       - name: Install SDK packages
         continue-on-error: true
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$ANDROID_HOME/tools/bin/sdkmanager"
-          echo "sdkmanager=$SDKMANAGER"
+          echo "sdkmanager=$SDKMANAGER" >> ci-env.log
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" 2>&1 | tail -20 || true
-          { echo "--- after install ---"; ls "$ANDROID_HOME/platforms" || true; ls "$ANDROID_HOME/build-tools" || true; } | tee -a ci-env.log
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" >> ci-env.log 2>&1 || true
 
       - name: Create debug keystore
         run: |
@@ -64,26 +63,34 @@ jobs:
 
       - name: Build debug APK
         id: build
-        continue-on-error: true
         run: |
           chmod +x gradlew
-          set -o pipefail
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee gradle-build.log
-          echo "gradle_exit=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          set +e
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon > gradle-build.log 2>&1
+          rc=$?
+          echo "gradle_exit=$rc" >> "$GITHUB_OUTPUT"
+          tail -n 120 gradle-build.log
+          echo "--- exit=$rc ---"
+          exit $rc
+
+      - name: Report log snippet
+        if: always()
+        run: |
+          msg=$(tail -n 30 gradle-build.log 2>/dev/null | tr '\n' '~' | cut -c1-60000)
+          echo "::error title=GRADLE_TAIL::${msg}"
 
       - name: Publish build outputs to branch
         if: always()
         run: |
-          set -x
+          set -e
           mkdir -p ci-out
           cp -f ci-env.log gradle-build.log ci-out/ 2>/dev/null || true
           find app/build/outputs -name "*.apk" -exec cp {} ci-out/ \; 2>/dev/null || true
           ls -la ci-out
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f ci-out
-          git commit -m "ci: build outputs (run ${{ github.run_number }}) [skip ci]" || echo "nothing to commit"
-          for i in 1 2 3; do
-            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}" && break
-            sleep 5
-          done
+          git add -A ci-out
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "ci: build outputs (run ${{ github.run_number }})" || true
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          echo "PUSH_OK"
