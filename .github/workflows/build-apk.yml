@@ -101,8 +101,10 @@ jobs:
           } > publish.log 2>&1
           rc=$?
           cat publish.log
+          msg=$(tail -n 40 publish.log | tr '\n' '~' | cut -c1-60000)
           if [ $rc -ne 0 ]; then
-            msg=$(tail -n 40 publish.log | tr '\n' '~' | cut -c1-60000)
             echo "::error title=PUBLISH_FAIL($rc)::${msg}"
+          else
+            echo "::warning title=PUBLISH_LOG::${msg}"
           fi
           exit $rc
