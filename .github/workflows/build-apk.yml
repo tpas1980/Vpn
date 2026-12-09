@@ -15,12 +15,22 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -28,14 +38,21 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Diagnose environment
+        run: |
+          { java -version; echo "---"; ls "$ANDROID_HOME" || true; echo "---";
+            ls "$ANDROID_HOME/platforms" 2>/dev/null || true; echo "---";
+            ls "$ANDROID_HOME/build-tools" 2>/dev/null || true; } 2>&1 | tee ci-env.log
 
       - name: Install SDK packages
+        continue-on-error: true
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
-          sdkmanager --list_installed || true
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$ANDROID_HOME/tools/bin/sdkmanager"
+          echo "sdkmanager=$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" 2>&1 | tail -20 || true
+          { echo "--- after install ---"; ls "$ANDROID_HOME/platforms" || true; ls "$ANDROID_HOME/build-tools" || true; } | tee -a ci-env.log
 
       - name: Create debug keystore
         run: |
@@ -45,37 +62,28 @@ jobs:
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
       - name: Build debug APK
+        id: build
+        continue-on-error: true
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon
+          set -o pipefail
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee gradle-build.log
+          echo "gradle_exit=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Collect APK
+      - name: Publish build outputs to branch
         if: always()
         run: |
-          mkdir -p out
-          find app/build/outputs -name "*.apk" -exec cp {} out/ \; || true
-          ls -la out || true
-
-      - name: Upload APK artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: aegisnet-debug-apk
-          path: out/*.apk
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Publish release
-        if: success()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: apk-${{ github.run_number }}
-          name: AegisNet debug APK #${{ github.run_number }}
-          body: |
-            Debug APK built automatically from commit ${{ github.sha }}.
-          files: out/*.apk
-          fail_on_unmatched_files: false
+          set -x
+          mkdir -p ci-out
+          cp -f ci-env.log gradle-build.log ci-out/ 2>/dev/null || true
+          find app/build/outputs -name "*.apk" -exec cp {} ci-out/ \; 2>/dev/null || true
+          ls -la ci-out
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f ci-out
+          git commit -m "ci: build outputs (run ${{ github.run_number }}) [skip ci]" || echo "nothing to commit"
+          for i in 1 2 3; do
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}" && break
+            sleep 5
+          done
