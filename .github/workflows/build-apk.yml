@@ -66,7 +66,7 @@ jobs:
         run: |
           chmod +x gradlew
           set +e
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon > gradle-build.log 2>&1
+          ./gradlew :app:assembleDebug -PabiSplits=true --stacktrace --no-daemon > gradle-build.log 2>&1
           rc=$?
           echo "gradle_exit=$rc" >> "$GITHUB_OUTPUT"
           tail -n 120 gradle-build.log
@@ -79,32 +79,34 @@ jobs:
           msg=$(tail -n 30 gradle-build.log 2>/dev/null | tr '\n' '~' | cut -c1-60000)
           echo "::error title=GRADLE_TAIL::${msg}"
 
-      - name: Publish build outputs to branch
-        if: always()
+      - name: Publish APKs as release
+        if: steps.build.outputs.gradle_exit == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set +e
+          set -e
           mkdir -p ci-out
-          cp -f ci-env.log gradle-build.log ci-out/ 2>/dev/null
           find app/build/outputs -name "*.apk" -exec cp {} ci-out/ \;
+          cp -f gradle-build.log ci-out/ || true
           ls -la ci-out
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TAG="apk-${GITHUB_RUN_NUMBER}"
           {
-            git add -A ci-out
-            if git diff --cached --quiet; then echo "no changes"; exit 0; fi
-            git commit -m "ci: build outputs (run ${{ github.run_number }})"
-            for i in 1 2 3; do
-              git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
-              git push origin "HEAD:${GITHUB_REF_NAME}" && { echo PUSH_OK; break; }
-              sleep 5
-            done
-          } > publish.log 2>&1
-          rc=$?
-          cat publish.log
-          msg=$(tail -n 40 publish.log | tr '\n' '~' | cut -c1-60000)
-          if [ $rc -ne 0 ]; then
-            echo "::error title=PUBLISH_FAIL($rc)::${msg}"
-          else
-            echo "::warning title=PUBLISH_LOG::${msg}"
-          fi
-          exit $rc
+            echo "Debug APK build of AegisNet."
+            echo
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- branch: \`${GITHUB_REF_NAME}\`"
+            echo "- built: $(date -u '+%Y-%m-%d %H:%M UTC')"
+            echo
+            echo "\`universal\` APK works on any device (large). The per-ABI APKs are much smaller -"
+            echo "for most phones use \`arm64-v8a\`."
+          } > notes.md
+          gh release create "$TAG" ci-out/*.apk --title "AegisNet debug APK $TAG" --notes-file notes.md || {
+            gh release upload "$TAG" ci-out/*.apk --clobber
+          }
+          echo "::warning title=RELEASE::$TAG"
+
+      - name: Report failure reason
+        if: steps.build.outputs.gradle_exit != '0'
+        run: |
+          msg=$(tail -n 40 gradle-build.log 2>/dev/null | tr '\n' '~' | cut -c1-60000)
+          echo "::error title=GRADLE_FAIL::${msg}"
