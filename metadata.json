@@ -1,0 +1,6 @@
+{
+  "name": "AegisNet",
+  "description": "Multi-core anti-censorship VPN supporting Xray, WireGuard with Cloudflare WARP & smart bypass, and OpenVPN with bilingual ExpressVPN-minimal UI optimized for Android 6+.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
