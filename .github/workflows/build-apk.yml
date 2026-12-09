@@ -1,0 +1,103 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "arena/6e94964a-vpn", "main" ]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - ".github/workflows/build-apk.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install SDK packages
+        continue-on-error: true
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$ANDROID_HOME/tools/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
+
+      - name: Create debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build debug APK
+        id: build
+        run: |
+          chmod +x gradlew
+          set +e
+          ./gradlew :app:assembleDebug -PabiSplits=true --stacktrace --no-daemon > gradle-build.log 2>&1
+          rc=$?
+          echo "gradle_exit=$rc" >> "$GITHUB_OUTPUT"
+          tail -n 120 gradle-build.log
+          echo "--- exit=$rc ---"
+          exit $rc
+
+      - name: Report log tail
+        if: always()
+        run: |
+          msg=$(tail -n 25 gradle-build.log 2>/dev/null | tr '\n' '~' | cut -c1-60000)
+          echo "::notice title=GRADLE_TAIL::${msg}"
+
+      - name: Publish APKs as release
+        if: steps.build.outputs.gradle_exit == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p ci-out
+          find app/build/outputs -name "*.apk" -exec cp {} ci-out/ \;
+          ls -la ci-out
+          TAG="apk-${GITHUB_RUN_NUMBER}"
+          {
+            echo "Debug APK build of AegisNet."
+            echo
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- branch: \`${GITHUB_REF_NAME}\`"
+            echo "- built: $(date -u '+%Y-%m-%d %H:%M UTC')"
+            echo
+            echo "\`universal\` APK works on any device (large). The per-ABI APKs are much smaller -"
+            echo "for most phones use \`arm64-v8a\`."
+          } > notes.md
+          gh release create "$TAG" ci-out/*.apk --title "AegisNet debug APK $TAG" --notes-file notes.md || {
+            gh release upload "$TAG" ci-out/*.apk --clobber
+          }
+          echo "::warning title=RELEASE::$TAG"
+
+      - name: Report failure reason
+        if: steps.build.outputs.gradle_exit != '0'
+        run: |
+          msg=$(tail -n 40 gradle-build.log 2>/dev/null | tr '\n' '~' | cut -c1-60000)
+          echo "::error title=GRADLE_FAIL::${msg}"

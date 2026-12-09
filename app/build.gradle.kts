@@ -71,6 +71,21 @@ android {
   }
 }
 
+// Optional per-ABI APK splits (used by CI to keep each APK small enough to ship).
+// Enable with -PabiSplits=true.
+if (project.hasProperty("abiSplits")) {
+  android {
+    splits {
+      abi {
+        isEnable = true
+        reset()
+        include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        isUniversalApk = true
+      }
+    }
+  }
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
