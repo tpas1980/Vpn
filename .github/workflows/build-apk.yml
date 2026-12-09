@@ -82,15 +82,27 @@ jobs:
       - name: Publish build outputs to branch
         if: always()
         run: |
-          set -e
+          set +e
           mkdir -p ci-out
-          cp -f ci-env.log gradle-build.log ci-out/ 2>/dev/null || true
-          find app/build/outputs -name "*.apk" -exec cp {} ci-out/ \; 2>/dev/null || true
+          cp -f ci-env.log gradle-build.log ci-out/ 2>/dev/null
+          find app/build/outputs -name "*.apk" -exec cp {} ci-out/ \;
           ls -la ci-out
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A ci-out
-          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
-          git commit -m "ci: build outputs (run ${{ github.run_number }})" || true
-          git push origin "HEAD:${GITHUB_REF_NAME}"
-          echo "PUSH_OK"
+          {
+            git add -A ci-out
+            if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+            git commit -m "ci: build outputs (run ${{ github.run_number }})"
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+              git push origin "HEAD:${GITHUB_REF_NAME}" && { echo PUSH_OK; break; }
+              sleep 5
+            done
+          } > publish.log 2>&1
+          rc=$?
+          cat publish.log
+          if [ $rc -ne 0 ]; then
+            msg=$(tail -n 40 publish.log | tr '\n' '~' | cut -c1-60000)
+            echo "::error title=PUBLISH_FAIL($rc)::${msg}"
+          fi
+          exit $rc
